@@ -694,9 +694,22 @@ static struct udevice init_dev = {
 
 static bool debug_uart_cable_connected = true;
 
+static inline bool debug_uart_fw_loaded(phys_addr_t base)
+{
+	u32 proto = readl(base + GENI_FW_REVISION_RO);
+
+	proto &= FW_REV_PROTOCOL_MSK;
+	proto >>= FW_REV_PROTOCOL_SHFT;
+
+	return proto == GENI_SE_UART;
+}
+
 static inline void _debug_uart_init(void)
 {
 	phys_addr_t base = CONFIG_VAL(DEBUG_UART_BASE);
+
+	if (!debug_uart_fw_loaded(base))
+		return;
 
 	geni_serial_init(&init_dev);
 	writel(DEF_RX_WM, base + SE_GENI_RX_WATERMARK_REG);
@@ -710,6 +723,9 @@ static inline void _debug_uart_init(void)
 static inline void _debug_uart_putc(int ch)
 {
 	phys_addr_t base = CONFIG_VAL(DEBUG_UART_BASE);
+
+	if (!debug_uart_fw_loaded(base))
+		return;
 
 	if (CONFIG_IS_ENABLED(MSM_GENI_SERIAL_CABLE_DETECT) &&
 	    !debug_uart_cable_connected)
