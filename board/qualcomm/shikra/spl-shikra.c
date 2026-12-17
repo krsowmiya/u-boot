@@ -319,6 +319,8 @@ void board_init_f(ulong dummy)
 
 	memset(__bss_start, 0, __bss_end - __bss_start);
 
+	gd->baudrate = CONFIG_BAUDRATE;
+
 	qcom_spl_malloc_init_f();
 
 	ret = spl_early_init();
