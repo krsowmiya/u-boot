@@ -8,6 +8,7 @@
  */
 
 #include <asm/io.h>
+#include <bootstage.h>
 #include <clk.h>
 #include <dm.h>
 #include <dm/device_compat.h>
@@ -280,8 +281,23 @@ static void qcom_geni_serial_setup_tx(u64 base, u32 xmit_size)
 static inline void qcom_geni_serial_poll_tx_done(const struct udevice *dev)
 {
 	struct msm_serial_data *priv = dev_get_priv(dev);
+	u32 status;
 	int done = 0;
 	u32 irq_clear = M_CMD_DONE_EN;
+
+	/*
+	 * Only the main sequencer actually finishing a command can ever set
+	 * M_CMD_DONE_EN. If no main-sequencer command is active (e.g. the
+	 * very first call during probe/init, before any TX has ever been
+	 * issued), that bit will never be set and qcom_geni_serial_poll_bit()
+	 * would otherwise always spin for its full computed timeout (tens of
+	 * milliseconds) for nothing. Skip the poll entirely in that case.
+	 */
+	status = readl(priv->base + SE_GENI_STATUS);
+	if (!(status & M_GENI_CMD_ACTIVE)) {
+		writel(irq_clear, priv->base + SE_GENI_M_IRQ_CLEAR);
+		return;
+	}
 
 	done = qcom_geni_serial_poll_bit(dev, SE_GENI_M_IRQ_STATUS,
 					 M_CMD_DONE_EN, true);
@@ -567,8 +583,12 @@ static inline void geni_serial_init(struct udevice *dev)
 	 * Make an unconditional cancel on the main sequencer to reset
 	 * it else we could end up in data loss scenarios.
 	 */
+
 	qcom_geni_serial_poll_tx_done(dev);
+
+
 	qcom_geni_serial_stop_rx_fifo(dev);
+
 
 	writel(UART_PACKING_CFG0, base_address + SE_GENI_TX_PACKING_CFG0);
 	writel(UART_PACKING_CFG1, base_address + SE_GENI_TX_PACKING_CFG1);
@@ -591,6 +611,7 @@ static int msm_serial_probe(struct udevice *dev)
 	u32 proto;
 	struct clk *clk;
 
+
 	clk = devm_clk_get_optional(dev, NULL);
 	if (IS_ERR(clk))
 		dev_dbg(dev, "Couldn't find UART clock: %ld", PTR_ERR(clk));
@@ -601,13 +622,17 @@ static int msm_serial_probe(struct udevice *dev)
 	if (!IS_ERR_OR_NULL(clk))
 		clk_enable(clk);
 
+
 	/* Check if firmware loading is needed (BT UART) */
 	proto = readl(priv->base + GENI_FW_REVISION_RO);
 	proto &= FW_REV_PROTOCOL_MSK;
 	proto >>= FW_REV_PROTOCOL_SHFT;
 
 	if (proto == GENI_SE_INVALID_PROTO) {
+
 		qcom_geni_load_firmware(priv->base, dev);
+
+
 		proto = readl(priv->base + GENI_FW_REVISION_RO);
 		proto &= FW_REV_PROTOCOL_MSK;
 		proto >>= FW_REV_PROTOCOL_SHFT;
@@ -623,24 +648,33 @@ static int msm_serial_probe(struct udevice *dev)
 	if (ofnode_device_is_compatible(dev_ofnode(dev), "qcom,geni-uart"))
 		return -ENOENT;
 
+
 	ret = geni_set_oversampling(dev);
 	if (ret < 0)
 		return ret;
+
 
 	/* Skip re-init after relocation if debug UART and early DM skip are not enabled */
 	if ((!CONFIG_IS_ENABLED(DEBUG_UART) && !CONFIG_IS_ENABLED(SKIP_EARLY_DM)) &&
 	    (gd->flags & GD_FLG_RELOC))
 		return 0;
 
+
 	geni_serial_init(dev);
+
+
 	msm_geni_serial_setup_rx(dev);
 	qcom_geni_serial_start_rx(dev);
 	qcom_geni_serial_start_tx(priv->base);
 
-	if (CONFIG_IS_ENABLED(MSM_GENI_SERIAL_CABLE_DETECT))
+
+	if (CONFIG_IS_ENABLED(MSM_GENI_SERIAL_CABLE_DETECT)) {
+
 		priv->cable_connected = qcom_geni_serial_is_cable_connected(priv->base);
-	else
+
+	} else {
 		priv->cable_connected = true;
+	}
 
 	return 0;
 }

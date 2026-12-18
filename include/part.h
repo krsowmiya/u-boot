@@ -732,6 +732,26 @@ int get_disk_guid(struct blk_desc *desc, char *guid);
  */
 int part_get_gpt_pte(struct blk_desc *desc, int part, gpt_entry *gpt_e);
 
+/**
+ * get_gpt_table() - Read and validate the GPT header and partition entries
+ *
+ * This reads and validates the GPT header and the full partition entry
+ * array from @desc exactly once. Use this instead of calling
+ * part_get_gpt_pte() (or part_get_info()) in a loop over partition
+ * numbers, since each of those calls independently re-reads and
+ * re-validates the entire GPT from the underlying media.
+ *
+ * @desc:	block device descriptor
+ * @gpt_head:	pointer to GPT header data, filled in on success
+ * @pgpt_pte:	pointer to the GPT partition table entry array pointer,
+ *		filled in (allocated) on success. The caller must free()
+ *		this when done.
+ *
+ * Return:	1 if a valid GPT was found, 0 on error
+ */
+int get_gpt_table(struct blk_desc *desc, gpt_header *gpt_head,
+		  gpt_entry **pgpt_pte);
+
 #endif
 
 #if CONFIG_IS_ENABLED(DOS_PARTITION)

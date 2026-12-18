@@ -3,6 +3,7 @@
  * Copyright (c) Qualcomm Technologies, Inc. and/or its subsidiaries.
  */
 #include <blk.h>
+#include <bootstage.h>
 #include <clk.h>
 #include <cpu_func.h>
 #include <asm/io.h>
@@ -252,13 +253,17 @@ static int shikra_prepare_mmc(u32 boot_device)
 		return -ENODEV;
 	}
 
+
 	ret = uclass_get_device_by_seq(UCLASS_MMC, seq, &dev);
+
+
 	if (ret)
 		return ret;
 
 	mmc = mmc_get_mmc_dev(dev);
 	if (!mmc)
 		return -ENODEV;
+
 
 	return mmc_init(mmc);
 }
@@ -329,11 +334,20 @@ void board_init_f(ulong dummy)
 		goto fail;
 	}
 
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "spl_start");
+
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qup_clk_prep_start");
+
 	ret = shikra_prepare_qup_clocks();
 	if (ret) {
 		pr_debug("failed to prepare QUP clocks (%d)\n", ret);
 		goto fail;
 	}
+
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qup_clk_prep_done");
 
 	boot_device = (int)spl_boot_device();
 	if (boot_device < 0) {
@@ -341,16 +355,29 @@ void board_init_f(ulong dummy)
 		goto fail;
 	}
 
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "emmc_init_start");
+
 	ret = qcom_spl_prepare_qupfw_media(boot_device);
 	if (ret) {
 		pr_debug("failed to prepare QUPFW media (%d)\n", ret);
 		goto fail;
 	}
 
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "emmc_init_done");
+
 	if (IS_ENABLED(CONFIG_SPL_BLOCK_CACHE))
 		blkcache_configure(SHIKRA_SPL_GPT_PTE_BLOCKS, 32);
 
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qupfw_start");
+
 	event_notify_null(EVT_LAST_STAGE_INIT);
+
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qupfw_done");
+
 	shikra_release_qupfw();
 
 	preloader_console_init();

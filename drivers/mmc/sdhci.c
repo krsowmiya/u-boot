@@ -7,6 +7,7 @@
  * Murray.Jensen@cmst.csiro.au, 27-Jan-01.
  */
 
+#include <bootstage.h>
 #include <cpu_func.h>
 #include <dm.h>
 #include <errno.h>
@@ -27,9 +28,21 @@ static void sdhci_reset(struct sdhci_host *host, u8 mask)
 {
 	unsigned long timeout;
 
+	sdhci_writeb(host, mask, SDHCI_SOFTWARE_RESET);
+
+	/*
+	 * Some vendor-specific controllers (e.g. Qualcomm's MCI-variant SDCC
+	 * core) already perform an equivalent reset via a dedicated
+	 * vendor-specific sequence before this generic reset is reached, and
+	 * never clear this standard bit afterwards. Polling for it would
+	 * always run the full timeout below for no benefit, so skip the wait
+	 * entirely when the driver has set this quirk.
+	 */
+	if (host->quirks & SDHCI_QUIRK_BROKEN_RESET_ALL)
+		return;
+
 	/* Wait max 100 ms */
 	timeout = 100;
-	sdhci_writeb(host, mask, SDHCI_SOFTWARE_RESET);
 	while (sdhci_readb(host, SDHCI_SOFTWARE_RESET) & mask) {
 		if (timeout == 0) {
 			log_warning("Reset %#x never completed\n", mask);

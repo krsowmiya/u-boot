@@ -9,6 +9,7 @@
 
 #include <config.h>
 #include <blk.h>
+#include <bootstage.h>
 #include <command.h>
 #include <dm.h>
 #include <log.h>
@@ -2191,6 +2192,7 @@ static int mmc_select_mode_and_width(struct mmc *mmc, uint card_caps)
 	int err = 0;
 	const struct mode_width_tuning *mwt;
 	const struct ext_csd_bus_width *ecbw;
+	int attempt = 0;
 
 #ifdef DEBUG
 	mmc_dump_capabilities("mmc", card_caps);
@@ -2236,6 +2238,8 @@ static int mmc_select_mode_and_width(struct mmc *mmc, uint card_caps)
 		for_each_supported_width(card_caps & mwt->widths,
 					 mmc_is_mode_ddr(mwt->mode), ecbw) {
 			enum mmc_voltage old_voltage;
+
+			attempt++;
 			pr_debug("trying mode %s width %d (at %d MHz)\n",
 				 mmc_mode_name(mwt->mode),
 				 bus_width(ecbw->cap),
@@ -2713,9 +2717,11 @@ static int mmc_startup(struct mmc *mmc)
 #endif
 	mmc->part_config = MMCPART_NOAVAILABLE;
 
+
 	err = mmc_startup_v4(mmc);
 	if (err)
 		return err;
+
 
 	err = mmc_set_capacity(mmc, mmc_get_blk_desc(mmc)->hwpart);
 	if (err)
@@ -2976,6 +2982,7 @@ int mmc_get_op_cond(struct mmc *mmc, bool quiet)
 	if (mmc->has_init)
 		return 0;
 
+
 	err = mmc_power_init(mmc);
 	if (err)
 		return err;
@@ -3001,6 +3008,7 @@ int mmc_get_op_cond(struct mmc *mmc, bool quiet)
 	if (err)
 		return err;
 
+
 #if CONFIG_IS_ENABLED(DM_MMC)
 	/*
 	 * Re-initialization is needed to clear old configuration for
@@ -3015,10 +3023,12 @@ int mmc_get_op_cond(struct mmc *mmc, bool quiet)
 		return err;
 	mmc->ddr_mode = 0;
 
+
 retry:
 	mmc_set_initial_state(mmc);
 
 	mmc_send_init_stream(mmc);
+
 
 	/* Reset the Card */
 	err = mmc_go_idle(mmc);
@@ -3026,11 +3036,13 @@ retry:
 	if (err)
 		return err;
 
+
 	/* The internal partition reset to user partition(0) at every CMD0 */
 	mmc_get_blk_desc(mmc)->hwpart = 0;
 
 	/* Test for SD version 2 */
 	err = mmc_send_if_cond(mmc);
+
 
 	/* Now try to get the SD card's operating condition */
 	err = sd_send_op_cond(mmc, uhs_en);
@@ -3053,6 +3065,7 @@ retry:
 			return -EOPNOTSUPP;
 		}
 	}
+
 
 	return err;
 }

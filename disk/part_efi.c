@@ -243,6 +243,20 @@ int part_get_gpt_pte(struct blk_desc *desc, int part, gpt_entry *gpt_e)
 	return 0;
 }
 
+int get_gpt_table(struct blk_desc *desc, gpt_header *gpt_head,
+		  gpt_entry **pgpt_pte)
+{
+	/*
+	 * This reads and validates the GPT header and the full partition
+	 * entry array exactly once. Callers that need to inspect more than
+	 * one partition entry should use this instead of calling
+	 * part_get_gpt_pte() in a loop, since that re-reads and
+	 * re-validates the entire GPT from the media on every single call.
+	 * The caller must free(*pgpt_pte) when done.
+	 */
+	return find_valid_gpt(desc, gpt_head, pgpt_pte);
+}
+
 static void __maybe_unused part_print_efi(struct blk_desc *desc)
 {
 	ALLOC_CACHE_ALIGN_BUFFER_PAD(gpt_header, gpt_head, 1, desc->blksz);

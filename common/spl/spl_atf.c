@@ -10,6 +10,7 @@
  */
 
 #include <atf_common.h>
+#include <bootstage.h>
 #include <cpu_func.h>
 #include <errno.h>
 #include <image.h>
@@ -205,6 +206,11 @@ static void __noreturn bl31_entry(ulong bl31_entry, ulong bl32_entry,
 	raw_write_daif(SPSR_EXCEPTION_MASK);
 	if (!CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
 		dcache_disable();
+
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE)) {
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "jumping_to_bl31");
+		bootstage_report();
+	}
 
 	printf("Jumping to BL31 at 0x%lx\n", bl31_entry);
 	atf_entry(bl31_params, (void *)fdt_addr);
