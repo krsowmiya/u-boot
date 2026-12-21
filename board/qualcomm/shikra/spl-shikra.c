@@ -392,17 +392,26 @@ void board_init_f(ulong dummy)
 	enable_caches();
 #endif
 
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "pre_ddr_loader_start");
+
 	ret = qcom_spl_loader_pre_ddr(boot_device);
 	if (ret) {
 		pr_debug("qcom_spl_loader_pre_ddr() failed (%d)\n", ret);
 		goto fail;
 	}
 
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qclib_invoke_start");
+
 	ret = qcom_spl_invoke_qclib();
 	if (ret) {
 		pr_debug("qcom_spl_invoke_qclib() failed (%d)\n", ret);
 		goto fail;
 	}
+
+	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qclib_invoke_done");
 
 	board_init_r(NULL, 0);
 

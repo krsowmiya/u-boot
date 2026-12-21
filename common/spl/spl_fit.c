@@ -4,6 +4,7 @@
  * Written by Simon Glass <sjg@chromium.org>
  */
 
+#include <bootstage.h>
 #include <errno.h>
 #include <fpga.h>
 #include <gzip.h>
@@ -268,6 +269,9 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 
 	log_debug("starting\n");
 	printf("Loading image: %s\n", fit_get_name(fit, node, NULL));
+	if (CONFIG_IS_ENABLED(BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
+				    fit_get_name(fit, node, NULL));
 	if (CONFIG_IS_ENABLED(BOOTMETH_VBE) &&
 	    xpl_get_phase(info) != IH_PHASE_NONE) {
 		enum image_phase_t phase;
@@ -897,6 +901,9 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 	int ret;
 	int index = 0;
 	int firmware_node;
+
+	if (CONFIG_IS_ENABLED(BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_header_read_start");
 
 	ret = spl_simple_fit_read(&ctx, info, offset, fit);
 	if (ret < 0)

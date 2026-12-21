@@ -763,8 +763,14 @@ void board_init_r(gd_t *dummy1, ulong dummy2)
 	spl_image.boot_device = BOOT_DEVICE_NONE;
 	board_boot_order(spl_boot_list);
 
+	if (CONFIG_IS_ENABLED(BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "boot_from_devices_start");
+
 	ret = boot_from_devices(&spl_image, spl_boot_list,
 				ARRAY_SIZE(spl_boot_list));
+
+	if (CONFIG_IS_ENABLED(BOOTSTAGE))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "boot_from_devices_done");
 	if (ret) {
 		if (CONFIG_IS_ENABLED(SHOW_ERRORS))
 			printf(PHASE_PROMPT "failed to boot from all boot devices (err=%d)\n",
