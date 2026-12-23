@@ -29,6 +29,18 @@ struct spl_fit_info {
 	int conf_node;		/* FDT offset to selected configuration node */
 };
 
+static bool spl_fit_is_pre_ddr(const struct spl_fit_info *ctx)
+{
+	const char *name;
+
+	if (ctx->conf_node < 0)
+		return false;
+
+	name = fit_get_name(ctx->fit, ctx->conf_node, NULL);
+
+	return name && !strcmp(name, "pre-ddr");
+}
+
 __weak ulong board_spl_fit_size_align(ulong size)
 {
 	return size;
@@ -265,6 +277,7 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 	const void *data;
 	const void *fit = ctx->fit;
 	bool external_data = false;
+	ulong read_len;
 	int ret;
 
 	log_debug("starting\n");
@@ -405,7 +418,16 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 		log_debug("reading from offset %x / %lx size %lx to %p: ",
 			  offset, read_offset, size, src_ptr);
 
-		if (info->read(info, read_offset, size, src_ptr) < length)
+		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
+		    spl_fit_is_pre_ddr(ctx))
+			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
+					    "fit_payload_read_start");
+		read_len = info->read(info, read_offset, size, src_ptr);
+		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
+		    spl_fit_is_pre_ddr(ctx))
+			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
+					    "fit_payload_read_done");
+		if (read_len < length)
 			return -EIO;
 
 		debug("External data: dst=%p, offset=%x, size=%lx\n",
@@ -434,6 +456,10 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 	if (CONFIG_IS_ENABLED(FIT_IMAGE_POST_PROCESS))
 		board_fit_image_post_process(fit, node, &src, &length);
 
+	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
+	    spl_fit_is_pre_ddr(ctx))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
+					    "fit_payload_process_start");
 	load_ptr = map_sysmem(load_addr, length);
 	if (IS_ENABLED(CONFIG_SPL_GZIP) && image_comp == IH_COMP_GZIP) {
 		size = length;
@@ -453,8 +479,20 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 		}
 		length = loadEnd - CONFIG_SYS_LOAD_ADDR;
 	} else {
+		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
+		    spl_fit_is_pre_ddr(ctx))
+			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
+					    "fit_memmove_start");
 		memmove(load_ptr, src, length);
+		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
+		    spl_fit_is_pre_ddr(ctx))
+			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
+					    "fit_memmove_done");
 	}
+	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
+	    spl_fit_is_pre_ddr(ctx))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
+					    "fit_payload_process_done");
 
 	fit_fill_image_info(fit, node, image_info, load_addr, length);
 	log_debug("- done loading\n");
@@ -607,25 +645,31 @@ static int spl_fit_append_fdt(struct spl_image_info *spl_image,
 }
 
 static int spl_fit_record_loadable(const struct spl_fit_info *ctx, int index,
-				   void *blob, struct spl_image_info *image)
+				   int node, void *blob,
+				   int *fit_images_node,
+				   struct spl_image_info *image)
 {
-	int ret = 0;
-	const char *name;
-	int node;
+	const char *name = fit_get_name(ctx->fit, node, NULL);
 
-	ret = spl_fit_get_image_name(ctx, FIT_LOADABLE_PROP, index, &name);
-	if (ret < 0)
-		return ret;
+	if (!name)
+		return -EINVAL;
 
-	node = spl_fit_get_image_node(ctx, FIT_LOADABLE_PROP, index);
+	return fdt_record_loadable(blob, fit_images_node, index, name,
+				   image->load_addr, image->size,
+				   image->entry_point,
+				   fdt_getprop(ctx->fit, node, FIT_TYPE_PROP, NULL),
+				   fdt_getprop(ctx->fit, node, FIT_OS_PROP, NULL),
+				   fdt_getprop(ctx->fit, node, FIT_ARCH_PROP, NULL));
+}
 
-	ret = fdt_record_loadable(blob, index, name, image->load_addr,
-			image->size, image->entry_point,
-			fdt_getprop(ctx->fit, node, FIT_TYPE_PROP, NULL),
-			fdt_getprop(ctx->fit, node, FIT_OS_PROP, NULL),
-			fdt_getprop(ctx->fit, node, FIT_ARCH_PROP, NULL));
-
-	return ret;
+static void spl_fit_flush_recorded_loadables(void *blob,
+					     struct fdt_loadable_info *loadables,
+					     int *count)
+{
+	if (*count) {
+		fdt_record_loadables(blob, loadables, *count);
+		*count = 0;
+	}
 }
 
 static int spl_fit_image_is_fpga(const void *fit, int node)
@@ -901,11 +945,18 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 	int ret;
 	int index = 0;
 	int firmware_node;
+	int fit_images_node = -1;
+	struct fdt_loadable_info *recorded_loadables = NULL;
+	int recorded_loadables_count = 0;
+	int recorded_loadables_capacity = 0;
+	bool batch_recording = false;
 
 	if (CONFIG_IS_ENABLED(BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_header_read_start");
 
 	ret = spl_simple_fit_read(&ctx, info, offset, fit);
+	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_header_read_done");
 	if (ret < 0)
 		return ret;
 
@@ -915,7 +966,11 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 
 	ctx.fit = spl_load_simple_fit_fix_load(ctx.fit);
 
+	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_parse_start");
 	ret = spl_simple_fit_parse(&ctx);
+	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL))
+		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_parse_done");
 	if (ret < 0)
 		return ret;
 
@@ -974,6 +1029,18 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 			return ret;
 	}
 
+	if (!CONFIG_IS_ENABLED(FIT_IMAGE_TINY) &&
+	    xpl_get_fdt_update(info) && spl_image->fdt_addr) {
+		recorded_loadables_capacity = fdt_stringlist_count(ctx.fit,
+								   ctx.conf_node,
+								   FIT_LOADABLE_PROP);
+		if (recorded_loadables_capacity > 0) {
+			recorded_loadables = calloc(recorded_loadables_capacity,
+						    sizeof(*recorded_loadables));
+			batch_recording = !!recorded_loadables;
+		}
+	}
+
 	firmware_node = node;
 	/* Now check if there are more images for us to load */
 	for (; ; index++) {
@@ -997,6 +1064,7 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 		if (ret < 0 && ret != -EBADSLT) {
 			printf("%s: can't load image loadables index %d (ret = %d)\n",
 			       __func__, index, ret);
+			free(recorded_loadables);
 			return ret;
 		}
 
@@ -1007,8 +1075,12 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 			debug("Loadable is %s\n", genimg_get_os_name(os_type));
 
 		if (os_takes_devicetree(os_type)) {
+			spl_fit_flush_recorded_loadables(spl_image->fdt_addr,
+							 recorded_loadables,
+							 &recorded_loadables_count);
 			spl_fit_append_fdt(&image_info, info, offset, &ctx);
 			spl_image->fdt_addr = image_info.fdt_addr;
+			fit_images_node = -1;
 		}
 
 		/*
@@ -1024,11 +1096,55 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 
 		/* Record our loadables into the FDT */
 		if (!CONFIG_IS_ENABLED(FIT_IMAGE_TINY) &&
-		    xpl_get_fdt_update(info) && spl_image->fdt_addr)
-			spl_fit_record_loadable(&ctx, index,
-						spl_image->fdt_addr,
-						&image_info);
+		    xpl_get_fdt_update(info) && spl_image->fdt_addr) {
+			if (batch_recording &&
+			    recorded_loadables_count < recorded_loadables_capacity) {
+				const char *name = fit_get_name(ctx.fit, node, NULL);
+
+				if (name) {
+					recorded_loadables[recorded_loadables_count++] =
+						(struct fdt_loadable_info) {
+							.index = index,
+							.name = name,
+							.load_addr = image_info.load_addr,
+							.size = image_info.size,
+							.entry_point = image_info.entry_point,
+							.type = fdt_getprop(ctx.fit, node,
+									    FIT_TYPE_PROP, NULL),
+							.os = fdt_getprop(ctx.fit, node,
+								  FIT_OS_PROP, NULL),
+							.arch = fdt_getprop(ctx.fit, node,
+								    FIT_ARCH_PROP, NULL),
+						};
+				} else {
+					spl_fit_flush_recorded_loadables(spl_image->fdt_addr,
+								 recorded_loadables,
+								 &recorded_loadables_count);
+					batch_recording = false;
+					spl_fit_record_loadable(&ctx, index, node,
+								spl_image->fdt_addr,
+								&fit_images_node,
+								&image_info);
+				}
+			} else if (!batch_recording) {
+				spl_fit_record_loadable(&ctx, index, node,
+							spl_image->fdt_addr,
+							&fit_images_node, &image_info);
+			} else {
+				spl_fit_flush_recorded_loadables(spl_image->fdt_addr,
+							 recorded_loadables,
+							 &recorded_loadables_count);
+				batch_recording = false;
+				spl_fit_record_loadable(&ctx, index, node,
+							spl_image->fdt_addr,
+							&fit_images_node, &image_info);
+			}
+		}
 	}
+	spl_fit_flush_recorded_loadables(spl_image->fdt_addr,
+					 recorded_loadables,
+					 &recorded_loadables_count);
+	free(recorded_loadables);
 
 	/*
 	 * If a platform does not provide CONFIG_SYS_UBOOT_START, U-Boot's

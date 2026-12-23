@@ -1750,6 +1750,47 @@ static inline int fdt_setprop(void *fdt, int nodeoffset, const char *name,
 int fdt_setprop_placeholder_namelen(void *fdt, int nodeoffset, const char *name,
 				    int namelen, int len, void **prop_data);
 
+struct fdt_property_update {
+	const char *name;
+	const void *data;
+	int len;
+};
+
+struct fdt_subnode_update {
+	const char *name;
+	const struct fdt_property_update *properties;
+	int property_count;
+};
+
+/**
+ * fdt_add_properties - add multiple properties with one structure splice
+ * @fdt: pointer to the device tree blob
+ * @nodeoffset: offset of the node to update
+ * @updates: array of property names and values
+ * @count: number of entries in @updates
+ *
+ * All properties must be absent from the node. If any property already
+ * exists, no properties are added and -FDT_ERR_EXISTS is returned.
+ */
+int fdt_add_properties(void *fdt, int nodeoffset,
+		       const struct fdt_property_update *updates, int count);
+
+/**
+ * fdt_add_subnode_with_properties - add a node and children in one splice
+ * @fdt: pointer to the device tree blob
+ * @parentoffset: offset of the parent node
+ * @name: name of the new parent node
+ * @children: child node names and properties
+ * @child_count: number of entries in @children
+ *
+ * The new parent node and all its children must be absent from the tree.
+ * Return: offset of the new parent node, or -FDT_ERR_... on error
+ */
+int fdt_add_subnode_with_properties(void *fdt, int parentoffset,
+				    const char *name,
+				    const struct fdt_subnode_update *children,
+				    int child_count);
+
 /**
  * fdt_setprop_placeholder - allocate space for a property
  * @fdt: pointer to the device tree blob

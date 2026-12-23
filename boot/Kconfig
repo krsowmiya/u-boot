@@ -1339,6 +1339,13 @@ config SPL_BOOTSTAGE
 	  information when SPL finishes and load it when U-Boot proper starts
 	  up.
 
+config SPL_FIT_BOOTSTAGE_DETAIL
+	bool "FIT read and metadata timing in SPL"
+	depends on SPL_BOOTSTAGE && SPL_LOAD_FIT
+	help
+	  Record timing markers around FIT header and payload reads, and
+	  loadable metadata updates.
+
 config TPL_BOOTSTAGE
 	bool "Boot timing and reported in TPL"
 	depends on BOOTSTAGE && TPL

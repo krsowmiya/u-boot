@@ -26,8 +26,22 @@
 #include <part_efi.h>
 #include <spl.h>
 #include <atf_common.h>
+#include <time.h>
 
 DECLARE_GLOBAL_DATA_PTR;
+
+#if defined(CONFIG_SPL_BUILD)
+struct shikra_spl_mmc_timing {
+	unsigned long device_probe_us;
+	unsigned long mmc_init_us;
+	unsigned int mode;
+	unsigned int bus_width;
+	unsigned int clock;
+	bool valid;
+};
+
+static struct shikra_spl_mmc_timing shikra_mmc_timing;
+#endif
 
 /*
  * Cache enough 512-byte blocks to hold the full GPT entry array.
@@ -241,6 +255,7 @@ static int shikra_prepare_mmc(u32 boot_device)
 {
 	struct udevice *dev;
 	struct mmc *mmc;
+	unsigned long start;
 	int seq, ret;
 
 	switch (boot_device) {
@@ -255,7 +270,9 @@ static int shikra_prepare_mmc(u32 boot_device)
 	}
 
 
+	start = timer_get_us();
 	ret = uclass_get_device_by_seq(UCLASS_MMC, seq, &dev);
+	shikra_mmc_timing.device_probe_us = timer_get_us() - start;
 
 
 	if (ret)
@@ -266,7 +283,17 @@ static int shikra_prepare_mmc(u32 boot_device)
 		return -ENODEV;
 
 
-	return mmc_init(mmc);
+	start = timer_get_us();
+	ret = mmc_init(mmc);
+	shikra_mmc_timing.mmc_init_us = timer_get_us() - start;
+	if (!ret) {
+		shikra_mmc_timing.mode = mmc->selected_mode;
+		shikra_mmc_timing.bus_width = mmc->bus_width;
+		shikra_mmc_timing.clock = mmc->clock;
+		shikra_mmc_timing.valid = true;
+	}
+
+	return ret;
 }
 
 /**
@@ -322,6 +349,9 @@ void board_init_f(ulong dummy)
 {
 	int boot_device;
 	int ret = 0;
+#if CONFIG_IS_ENABLED(BLOCK_CACHE)
+	struct block_cache_stats pre_ddr_cache_stats;
+#endif
 
 	memset(__bss_start, 0, __bss_end - __bss_start);
 
@@ -382,6 +412,13 @@ void board_init_f(ulong dummy)
 	shikra_release_qupfw();
 
 	preloader_console_init();
+	if (shikra_mmc_timing.valid)
+		printf("SPL MMC init: probe=%lu us init=%lu us mode=%u width=%u clock=%u Hz\n",
+		       shikra_mmc_timing.device_probe_us,
+		       shikra_mmc_timing.mmc_init_us,
+		       shikra_mmc_timing.mode,
+		       shikra_mmc_timing.bus_width,
+		       shikra_mmc_timing.clock);
 
 #if !(CONFIG_IS_ENABLED(SYS_ICACHE_OFF) && CONFIG_IS_ENABLED(SYS_DCACHE_OFF))
 	ret = arm_reserve_mmu();
@@ -393,6 +430,9 @@ void board_init_f(ulong dummy)
 	enable_caches();
 #endif
 
+#if CONFIG_IS_ENABLED(BLOCK_CACHE)
+	blkcache_stats(&pre_ddr_cache_stats);
+#endif
 	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "pre_ddr_loader_start");
 
@@ -401,6 +441,9 @@ void board_init_f(ulong dummy)
 		pr_debug("qcom_spl_loader_pre_ddr() failed (%d)\n", ret);
 		goto fail;
 	}
+#if CONFIG_IS_ENABLED(BLOCK_CACHE)
+	blkcache_stats(&pre_ddr_cache_stats);
+#endif
 
 	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qclib_invoke_start");
@@ -413,6 +456,10 @@ void board_init_f(ulong dummy)
 
 	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qclib_invoke_done");
+#if CONFIG_IS_ENABLED(BLOCK_CACHE)
+	printf("SPL pre-DDR loader block cache: hits=%u misses=%u\n",
+	       pre_ddr_cache_stats.hits, pre_ddr_cache_stats.misses);
+#endif
 
 	board_init_r(NULL, 0);
 

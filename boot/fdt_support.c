@@ -8,8 +8,10 @@
 
 #include <dm.h>
 #include <abuf.h>
+#include <bootstage.h>
 #include <env.h>
 #include <log.h>
+#include <malloc.h>
 #include <mapmem.h>
 #include <net.h>
 #include <rng.h>
@@ -714,10 +716,16 @@ void fdt_fixup_ethernet(void *fdt)
 	}
 }
 
-int fdt_record_loadable(void *blob, u32 index, const char *name,
-			uintptr_t load_addr, u32 size, uintptr_t entry_point,
-			const char *type, const char *os, const char *arch)
+int fdt_record_loadable(void *blob, int *fit_images_node, u32 index,
+			const char *name, uintptr_t load_addr, u32 size,
+			uintptr_t entry_point, const char *type, const char *os,
+			const char *arch)
 {
+	struct fdt_property_update properties[6];
+	fdt64_t load = cpu_to_fdt64(load_addr);
+	fdt64_t entry = cpu_to_fdt64(entry_point);
+	fdt32_t image_size = cpu_to_fdt32(size);
+	int property_count = 0;
 	int err, node;
 
 	err = fdt_check_header(blob);
@@ -727,27 +735,178 @@ int fdt_record_loadable(void *blob, u32 index, const char *name,
 	}
 
 	/* find or create "/fit-images" node */
-	node = fdt_find_or_add_subnode(blob, 0, "fit-images");
-	if (node < 0)
-		return node;
+	if (*fit_images_node < 0) {
+		node = fdt_find_or_add_subnode(blob, 0, "fit-images");
+		if (node < 0)
+			return node;
+		*fit_images_node = node;
+	}
 
 	/* find or create "/fit-images/<name>" node */
-	node = fdt_find_or_add_subnode(blob, node, name);
+	node = fdt_find_or_add_subnode(blob, *fit_images_node, name);
 	if (node < 0)
 		return node;
 
-	fdt_setprop_u64(blob, node, "load", load_addr);
+	properties[property_count++] = (struct fdt_property_update) {
+		.name = "size",
+		.data = &image_size,
+		.len = sizeof(image_size),
+	};
 	if (entry_point != -1)
-		fdt_setprop_u64(blob, node, "entry", entry_point);
-	fdt_setprop_u32(blob, node, "size", size);
-	if (type)
-		fdt_setprop_string(blob, node, "type", type);
-	if (os)
-		fdt_setprop_string(blob, node, "os", os);
+		properties[property_count++] = (struct fdt_property_update) {
+			.name = "entry",
+			.data = &entry,
+			.len = sizeof(entry),
+		};
+	properties[property_count++] = (struct fdt_property_update) {
+		.name = "load",
+		.data = &load,
+		.len = sizeof(load),
+	};
 	if (arch)
-		fdt_setprop_string(blob, node, "arch", arch);
+		properties[property_count++] = (struct fdt_property_update) {
+			.name = "arch",
+			.data = arch,
+			.len = strlen(arch) + 1,
+		};
+	if (os)
+		properties[property_count++] = (struct fdt_property_update) {
+			.name = "os",
+			.data = os,
+			.len = strlen(os) + 1,
+		};
+	if (type)
+		properties[property_count++] = (struct fdt_property_update) {
+			.name = "type",
+			.data = type,
+			.len = strlen(type) + 1,
+		};
+	err = fdt_add_properties(blob, node, properties, property_count);
+	if (err) {
+		fdt_setprop_u64(blob, node, "load", load_addr);
+		if (entry_point != -1)
+			fdt_setprop_u64(blob, node, "entry", entry_point);
+		fdt_setprop_u32(blob, node, "size", size);
+		if (type)
+			fdt_setprop_string(blob, node, "type", type);
+		if (os)
+			fdt_setprop_string(blob, node, "os", os);
+		if (arch)
+			fdt_setprop_string(blob, node, "arch", arch);
+	}
 
 	return node;
+}
+
+int fdt_record_loadables(void *blob,
+			 const struct fdt_loadable_info *loadables, int count)
+{
+	struct fdt_subnode_update *children = NULL;
+	struct fdt_property_update *properties = NULL;
+	struct fdt_record_values {
+		fdt64_t load;
+		fdt64_t entry;
+		fdt32_t size;
+	} *values = NULL;
+	int fit_images_node, fit_images, ret = 0, i, property_count;
+
+	if (!blob || !loadables || count < 0)
+		return -FDT_ERR_BADVALUE;
+	if (!count)
+		return 0;
+	if (count > INT_MAX / 6)
+		goto sequential;
+
+	ret = fdt_check_header(blob);
+	if (ret < 0)
+		return ret;
+	fit_images = fdt_path_offset(blob, "/fit-images");
+	if (fit_images >= 0)
+		goto sequential;
+	if (fit_images != -FDT_ERR_NOTFOUND)
+		return fit_images;
+
+	children = calloc(count, sizeof(*children));
+	property_count = count * 6;
+	properties = calloc(property_count, sizeof(*properties));
+	values = calloc(count, sizeof(*values));
+	if (!children || !properties || !values)
+		goto sequential;
+
+	for (i = 0; i < count; i++) {
+		const struct fdt_loadable_info *image = &loadables[count - 1 - i];
+		struct fdt_property_update *image_properties = &properties[i * 6];
+		int n = 0;
+
+		if (!image->name)
+			goto sequential;
+		values[i].load = cpu_to_fdt64(image->load_addr);
+		values[i].entry = cpu_to_fdt64(image->entry_point);
+		values[i].size = cpu_to_fdt32(image->size);
+		image_properties[n++] = (struct fdt_property_update) {
+			.name = "size",
+			.data = &values[i].size,
+			.len = sizeof(values[i].size),
+		};
+		if (image->entry_point != -1)
+			image_properties[n++] = (struct fdt_property_update) {
+				.name = "entry",
+				.data = &values[i].entry,
+				.len = sizeof(values[i].entry),
+			};
+		image_properties[n++] = (struct fdt_property_update) {
+			.name = "load",
+			.data = &values[i].load,
+			.len = sizeof(values[i].load),
+		};
+		if (image->arch)
+			image_properties[n++] = (struct fdt_property_update) {
+				.name = "arch",
+				.data = image->arch,
+				.len = strlen(image->arch) + 1,
+			};
+		if (image->os)
+			image_properties[n++] = (struct fdt_property_update) {
+				.name = "os",
+				.data = image->os,
+				.len = strlen(image->os) + 1,
+			};
+		if (image->type)
+			image_properties[n++] = (struct fdt_property_update) {
+				.name = "type",
+				.data = image->type,
+				.len = strlen(image->type) + 1,
+			};
+		children[i] = (struct fdt_subnode_update) {
+			.name = image->name,
+			.properties = image_properties,
+			.property_count = n,
+		};
+	}
+
+	fit_images_node = fdt_add_subnode_with_properties(blob, 0,
+							   "fit-images", children, count);
+	if (fit_images_node >= 0)
+		goto out;
+
+sequential:
+	fit_images_node = -1;
+	for (i = 0; i < count; i++) {
+		const struct fdt_loadable_info *image = &loadables[i];
+
+		ret = fdt_record_loadable(blob, &fit_images_node, image->index,
+					 image->name, image->load_addr, image->size,
+					 image->entry_point, image->type, image->os,
+					 image->arch);
+		if (ret < 0)
+			break;
+	}
+
+out:
+	free(values);
+	free(properties);
+	free(children);
+	return ret < 0 ? ret : 0;
 }
 
 int fdt_shrink_to_minimum(void *blob, uint extrasize)
