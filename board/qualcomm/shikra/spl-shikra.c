@@ -18,6 +18,7 @@
 #include <linux/sizes.h>
 #include <linux/string.h>
 #include <malloc.h>
+#include <memalign.h>
 #include <mach/qclib.h>
 #include <mach/spl.h>
 #include <mmc.h>
@@ -577,6 +578,78 @@ int qcom_spl_soc_post_qclib_routine(struct interface_table *table)
 	return 0;
 }
 
+/*
+ * Decode a GPT entry's UTF-16LE partition name into a plain ASCII string,
+ * for comparison against a known, pure-ASCII partition name. Mirrors the
+ * lossy low-byte-only decoding part_efi.c's print_efiname() uses, which is
+ * sufficient since QCOM_SPL_FIT_IMG_PARTITION only ever needs to match an
+ * ASCII name.
+ */
+static void gpt_entry_name_to_ascii(const gpt_entry *pte, char *out, size_t out_sz)
+{
+	size_t i;
+
+	for (i = 0; i < PARTNAME_SZ && i < out_sz - 1; i++) {
+		u16 c = le16_to_cpu(pte->partition_name[i]);
+
+		out[i] = (char)(c & 0xff);
+		if (!out[i])
+			break;
+	}
+	out[i] = '\0';
+}
+
+/*
+ * Find a GPT partition by name on @desc, reading and validating the GPT
+ * header and partition-entry array exactly once, then scanning the
+ * in-memory entries for a name match.
+ *
+ * This replaces calling part_get_info_by_name() -> part_driver_get_info()
+ * -> part_get_info_efi() -> part_get_gpt_pte() in a loop over partition
+ * numbers, which re-reads and re-validates the *entire* GPT (MBR + header +
+ * full partition-entry array, with two CRC32 checks) from the media on
+ * every single call. If QCOM_SPL_FIT_IMG_PARTITION is e.g. the Nth entry,
+ * that approach issues N redundant full-GPT reads; this does exactly one.
+ *
+ * Returns the 1-based partition number on success (matching
+ * part_get_info_by_name()'s convention), or a negative error code if no
+ * valid GPT is found or no matching partition exists.
+ */
+static int find_part_by_name_on_desc(struct blk_desc *desc, const char *name,
+				     struct disk_partition *part_info)
+{
+	ALLOC_CACHE_ALIGN_BUFFER_PAD(gpt_header, gpt_head, 1, desc->blksz);
+	gpt_entry *gpt_pte = NULL;
+	u32 num_entries;
+	u32 i;
+	char entry_name[PARTNAME_SZ + 1];
+
+	/* Reads and validates the GPT header + full PTE array exactly once. */
+	if (get_gpt_table(desc, gpt_head, &gpt_pte) != 1)
+		return -ENOENT;
+
+	num_entries = le32_to_cpu(gpt_head->num_partition_entries);
+
+	for (i = 0; i < num_entries; i++) {
+		gpt_entry_name_to_ascii(&gpt_pte[i], entry_name, sizeof(entry_name));
+
+		if (!strcmp(entry_name, name)) {
+			part_info->start =
+				(lbaint_t)le64_to_cpu(gpt_pte[i].starting_lba);
+			part_info->size =
+				(lbaint_t)le64_to_cpu(gpt_pte[i].ending_lba) + 1 -
+				part_info->start;
+			part_info->blksz = desc->blksz;
+			free(gpt_pte);
+
+			return (int)(i + 1);
+		}
+	}
+
+	free(gpt_pte);
+	return -ENOENT;
+}
+
 int spl_mmc_boot_partition(struct mmc *mmc, const u32 boot_device)
 {
 	struct blk_desc *desc;
@@ -594,8 +667,8 @@ int spl_mmc_boot_partition(struct mmc *mmc, const u32 boot_device)
 	if (ret)
 		return ret;
 
-	partition = part_get_info_by_name(desc, QCOM_SPL_FIT_IMG_PARTITION,
-					  &info);
+	partition = find_part_by_name_on_desc(desc, QCOM_SPL_FIT_IMG_PARTITION,
+					      &info);
 	if (partition < 0)
 		return -ENOENT;
 
