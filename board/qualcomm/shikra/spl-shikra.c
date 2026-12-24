@@ -368,8 +368,10 @@ void board_init_f(ulong dummy)
 	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "spl_start");
 
+	/*
 	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qup_clk_prep_start");
+	*/
 
 	ret = shikra_prepare_qup_clocks();
 	if (ret) {
@@ -377,8 +379,10 @@ void board_init_f(ulong dummy)
 		goto fail;
 	}
 
+	/*
 	if (IS_ENABLED(CONFIG_SPL_BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "qup_clk_prep_done");
+	*/
 
 	boot_device = (int)spl_boot_device();
 	if (boot_device < 0) {
@@ -667,13 +671,21 @@ static int find_part_by_name_on_desc(struct blk_desc *desc, const char *name,
 {
 	ALLOC_CACHE_ALIGN_BUFFER_PAD(gpt_header, gpt_head, 1, desc->blksz);
 	gpt_entry *gpt_pte = NULL;
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+	ulong start_us = timer_get_us();
+#endif
 	u32 num_entries;
 	u32 i;
 	char entry_name[PARTNAME_SZ + 1];
 
 	/* Reads and validates the GPT header + full PTE array exactly once. */
-	if (get_gpt_table(desc, gpt_head, &gpt_pte) != 1)
+	if (get_gpt_table(desc, gpt_head, &gpt_pte) != 1) {
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+			printf("SPL UEFI_A GPT lookup: time=%lu us result=invalid\n",
+			       timer_get_us() - start_us);
+#endif
 		return -ENOENT;
+	}
 
 	num_entries = le32_to_cpu(gpt_head->num_partition_entries);
 
@@ -688,12 +700,22 @@ static int find_part_by_name_on_desc(struct blk_desc *desc, const char *name,
 				part_info->start;
 			part_info->blksz = desc->blksz;
 			free(gpt_pte);
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+				printf("SPL UEFI_A GPT lookup: entries=%u partition=%u "
+				       "time=%lu us result=found\n",
+				       num_entries, i + 1, timer_get_us() - start_us);
+#endif
 
 			return (int)(i + 1);
 		}
 	}
 
 	free(gpt_pte);
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+		printf("SPL UEFI_A GPT lookup: entries=%u time=%lu us "
+		       "result=not-found\n",
+		       num_entries, timer_get_us() - start_us);
+#endif
 	return -ENOENT;
 }
 

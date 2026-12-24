@@ -282,9 +282,11 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 
 	log_debug("starting\n");
 	printf("Loading image: %s\n", fit_get_name(fit, node, NULL));
+	/*
 	if (CONFIG_IS_ENABLED(BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
 				    fit_get_name(fit, node, NULL));
+	*/
 	if (CONFIG_IS_ENABLED(BOOTMETH_VBE) &&
 	    xpl_get_phase(info) != IH_PHASE_NONE) {
 		enum image_phase_t phase;
@@ -418,15 +420,19 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 		log_debug("reading from offset %x / %lx size %lx to %p: ",
 			  offset, read_offset, size, src_ptr);
 
+		/*
 		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
 		    spl_fit_is_pre_ddr(ctx))
 			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
 					    "fit_payload_read_start");
+		*/
 		read_len = info->read(info, read_offset, size, src_ptr);
+		/*
 		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
 		    spl_fit_is_pre_ddr(ctx))
 			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
 					    "fit_payload_read_done");
+		*/
 		if (read_len < length)
 			return -EIO;
 
@@ -456,10 +462,12 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 	if (CONFIG_IS_ENABLED(FIT_IMAGE_POST_PROCESS))
 		board_fit_image_post_process(fit, node, &src, &length);
 
+	/*
 	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
 	    spl_fit_is_pre_ddr(ctx))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
 					    "fit_payload_process_start");
+	*/
 	load_ptr = map_sysmem(load_addr, length);
 	if (IS_ENABLED(CONFIG_SPL_GZIP) && image_comp == IH_COMP_GZIP) {
 		size = length;
@@ -479,20 +487,26 @@ static int load_simple_fit(struct spl_load_info *info, ulong fit_offset,
 		}
 		length = loadEnd - CONFIG_SYS_LOAD_ADDR;
 	} else {
+		/*
 		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
 		    spl_fit_is_pre_ddr(ctx))
 			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
 					    "fit_memmove_start");
+		*/
 		memmove(load_ptr, src, length);
+		/*
 		if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
 		    spl_fit_is_pre_ddr(ctx))
 			bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
 					    "fit_memmove_done");
+		*/
 	}
+	/*
 	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL) &&
 	    spl_fit_is_pre_ddr(ctx))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC,
 					    "fit_payload_process_done");
+	*/
 
 	fit_fill_image_info(fit, node, image_info, load_addr, length);
 	log_debug("- done loading\n");
@@ -951,12 +965,16 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 	int recorded_loadables_capacity = 0;
 	bool batch_recording = false;
 
+	/*
 	if (CONFIG_IS_ENABLED(BOOTSTAGE))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_header_read_start");
+	*/
 
 	ret = spl_simple_fit_read(&ctx, info, offset, fit);
+	/*
 	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_header_read_done");
+	*/
 	if (ret < 0)
 		return ret;
 
@@ -966,11 +984,15 @@ int spl_load_simple_fit(struct spl_image_info *spl_image,
 
 	ctx.fit = spl_load_simple_fit_fix_load(ctx.fit);
 
+	/*
 	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_parse_start");
+	*/
 	ret = spl_simple_fit_parse(&ctx);
+	/*
 	if (IS_ENABLED(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL))
 		bootstage_mark_name(BOOTSTAGE_ID_ALLOC, "fit_parse_done");
+	*/
 	if (ret < 0)
 		return ret;
 

@@ -30,6 +30,9 @@
 #include <version.h>
 #include <video.h>
 #include <smbios.h>
+#if defined(CONFIG_SPL_BUILD)
+#include <time.h>
+#endif
 
 DECLARE_GLOBAL_DATA_PTR;
 
@@ -727,6 +730,9 @@ int fdt_record_loadable(void *blob, int *fit_images_node, u32 index,
 	fdt32_t image_size = cpu_to_fdt32(size);
 	int property_count = 0;
 	int err, node;
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+	ulong start_us = timer_get_us();
+#endif
 
 	err = fdt_check_header(blob);
 	if (err < 0) {
@@ -795,6 +801,12 @@ int fdt_record_loadable(void *blob, int *fit_images_node, u32 index,
 			fdt_setprop_string(blob, node, "arch", arch);
 	}
 
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+	printf("SPL FIT metadata entry: name=%s time=%lu us result=%s\n",
+	       name ? name : "(null)", timer_get_us() - start_us,
+	       node < 0 ? "error" : "ok");
+#endif
+
 	return node;
 }
 
@@ -809,6 +821,10 @@ int fdt_record_loadables(void *blob,
 		fdt32_t size;
 	} *values = NULL;
 	int fit_images_node, fit_images, ret = 0, i, property_count;
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+	ulong start_us = timer_get_us();
+	bool batch = false;
+#endif
 
 	if (!blob || !loadables || count < 0)
 		return -FDT_ERR_BADVALUE;
@@ -886,8 +902,12 @@ int fdt_record_loadables(void *blob,
 
 	fit_images_node = fdt_add_subnode_with_properties(blob, 0,
 							   "fit-images", children, count);
-	if (fit_images_node >= 0)
+	if (fit_images_node >= 0) {
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+		batch = true;
+#endif
 		goto out;
+	}
 
 sequential:
 	fit_images_node = -1;
@@ -903,6 +923,11 @@ sequential:
 	}
 
 out:
+#if defined(CONFIG_SPL_BUILD) && defined(CONFIG_SPL_FIT_BOOTSTAGE_DETAIL)
+	printf("SPL FIT metadata: count=%d path=%s time=%lu us ret=%d\n",
+	       count, batch ? "batch" : "sequential",
+	       timer_get_us() - start_us, ret < 0 ? ret : 0);
+#endif
 	free(values);
 	free(properties);
 	free(children);
