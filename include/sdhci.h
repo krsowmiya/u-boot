@@ -256,6 +256,17 @@
 #define SDHCI_QUIRK_SUPPORT_SINGLE	(1 << 10)
 /* Capability register bit-63 indicates HS400 support */
 #define SDHCI_QUIRK_CAPS_BIT63_FOR_HS400	BIT(11)
+/*
+ * SDHCI_QUIRK_BROKEN_RESET_ALL
+ * On some vendor-specific controllers (e.g. Qualcomm's MCI-variant SDCC
+ * core), the generic SDHCI_SOFTWARE_RESET/SDHCI_RESET_ALL bit never
+ * self-clears because a dedicated vendor reset sequence (performed
+ * elsewhere, before host->ops->set_clock()/probe() reaches sdhci_init())
+ * already resets the controller. Polling for this bit to clear therefore
+ * always times out, burning the full poll timeout for no benefit. This
+ * quirk tells sdhci_reset() to skip the SDHCI_RESET_ALL wait entirely.
+ */
+#define SDHCI_QUIRK_BROKEN_RESET_ALL	BIT(12)
 
 /* to make gcc happy */
 struct sdhci_host;

@@ -8,6 +8,9 @@
 
 #include <blk.h>
 #include <part.h>
+#include <malloc.h>
+#include <memalign.h>
+#include <u-boot/uuid.h>
 #include <dm/device.h>
 #include <dm/read.h>
 #include <dm/device-internal.h>
@@ -494,6 +497,73 @@ static int geni_se_of_to_plat(struct udevice *dev)
 #define QUPFW_PART_TYPE_GUID "21d1219f-2ed1-4ab4-930a-41a16ae75f7f"
 
 /*
+ * Convert @part_info to the binary-GUID equivalent returned by
+ * part_get_gpt_pte(), using the one-shot GPT read below instead of
+ * repeatedly re-reading/re-validating the whole GPT per candidate
+ * partition number.
+ */
+static int fill_part_info_from_pte(struct blk_desc *desc, gpt_entry *pte,
+				    struct disk_partition *part_info)
+{
+	part_info->start = (lbaint_t)le64_to_cpu(pte->starting_lba);
+	part_info->size = (lbaint_t)le64_to_cpu(pte->ending_lba) + 1 -
+			  part_info->start;
+	part_info->blksz = desc->blksz;
+
+	return 0;
+}
+
+/*
+ * Find the QUP firmware partition on @desc by reading and validating the
+ * GPT header and partition entry array exactly once, then scanning the
+ * in-memory entries for the matching type GUID.
+ *
+ * This replaces the previous approach of calling part_get_info() (and
+ * therefore the generic GPT code's part_get_gpt_pte() -> find_valid_gpt())
+ * once per candidate partition number, which re-reads and re-validates the
+ * *entire* GPT (MBR + header + full partition-entry array, with two CRC32
+ * checks) from the media on every single call. On a device where the QUP
+ * firmware partition is e.g. the 21st entry, that previous approach issued
+ * 21 redundant full-GPT reads; this does exactly one.
+ *
+ * Returns 0 and fills in @part_info on success, -ENOENT if @desc has no
+ * valid GPT or no matching partition is found.
+ */
+static int find_qupfw_part_on_desc(struct blk_desc *desc,
+				    struct disk_partition *part_info)
+{
+	ALLOC_CACHE_ALIGN_BUFFER_PAD(gpt_header, gpt_head, 1, desc->blksz);
+	gpt_entry *gpt_pte = NULL;
+	unsigned char target_guid[16];
+	u32 num_entries;
+	u32 i;
+
+	if (uuid_str_to_bin(QUPFW_PART_TYPE_GUID, target_guid,
+			    UUID_STR_FORMAT_GUID))
+		return -ENOENT;
+
+	/* Reads and validates the GPT header + full PTE array exactly once. */
+	if (get_gpt_table(desc, gpt_head, &gpt_pte) != 1) {
+		return -ENOENT;
+	}
+
+	num_entries = le32_to_cpu(gpt_head->num_partition_entries);
+
+	for (i = 0; i < num_entries; i++) {
+		if (!memcmp(gpt_pte[i].partition_type_guid.b, target_guid,
+			   sizeof(target_guid))) {
+			fill_part_info_from_pte(desc, &gpt_pte[i], part_info);
+			free(gpt_pte);
+
+			return 0;
+		}
+	}
+
+	free(gpt_pte);
+	return -ENOENT;
+}
+
+/*
  * Return true if @dev sits behind a GENI SE that has no firmware yet, e.g. the
  * MTD block device of a SPI flash on such a GENI SPI bus. Probing it probes
  * that SE, which may be the very SE that is waiting for this firmware.
@@ -531,7 +601,6 @@ static int find_qupfw_part(struct udevice **blk_dev, struct disk_partition *part
 	struct blk_desc *desc;
 	struct udevice *dev;
 	struct uclass *uc;
-	int ret, partnum;
 
 	/*
 	 * Do not let the iterator probe every block device. This can run from
@@ -549,14 +618,17 @@ static int find_qupfw_part(struct udevice **blk_dev, struct disk_partition *part
 		desc = dev_get_uclass_plat(dev);
 		if (!desc || desc->part_type == PART_TYPE_UNKNOWN)
 			continue;
-		for (partnum = 1;; partnum++) {
-			ret = part_get_info(desc, partnum, part_info);
-			if (ret)
-				break;
-			if (!strcmp(part_info->type_guid, QUPFW_PART_TYPE_GUID)) {
-				*blk_dev = dev;
-				return 0;
-			}
+
+		/*
+		 * Read and validate the GPT once per device and scan the
+		 * in-memory entries, instead of calling part_get_info() in a
+		 * loop over partition numbers (which re-reads/re-validates
+		 * the whole GPT from the media on every call).
+		 */
+		if (!find_qupfw_part_on_desc(desc, part_info)) {
+			*blk_dev = dev;
+
+			return 0;
 		}
 	}
 

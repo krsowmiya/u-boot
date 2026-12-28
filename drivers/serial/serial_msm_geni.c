@@ -280,8 +280,23 @@ static void qcom_geni_serial_setup_tx(u64 base, u32 xmit_size)
 static inline void qcom_geni_serial_poll_tx_done(const struct udevice *dev)
 {
 	struct msm_serial_data *priv = dev_get_priv(dev);
+	u32 status;
 	int done = 0;
 	u32 irq_clear = M_CMD_DONE_EN;
+
+	/*
+	 * Only the main sequencer actually finishing a command can ever set
+	 * M_CMD_DONE_EN. If no main-sequencer command is active (e.g. the
+	 * very first call during probe/init, before any TX has ever been
+	 * issued), that bit will never be set and qcom_geni_serial_poll_bit()
+	 * would otherwise always spin for its full computed timeout (tens of
+	 * milliseconds) for nothing. Skip the poll entirely in that case.
+	 */
+	status = readl(priv->base + SE_GENI_STATUS);
+	if (!(status & M_GENI_CMD_ACTIVE)) {
+		writel(irq_clear, priv->base + SE_GENI_M_IRQ_CLEAR);
+		return;
+	}
 
 	done = qcom_geni_serial_poll_bit(dev, SE_GENI_M_IRQ_STATUS,
 					 M_CMD_DONE_EN, true);

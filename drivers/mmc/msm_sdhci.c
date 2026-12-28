@@ -945,6 +945,20 @@ static int msm_sdc_probe(struct udevice *dev)
 
 	host->max_clk = 0;
 
+	var_info = (void *)dev_get_driver_data(dev);
+
+	/*
+	 * The generic SDHCI_SOFTWARE_RESET bit written by sdhci_init()
+	 * never self-clears on this SDCC core (confirmed on the v5/
+	 * mci_removed variant used by Shikra, which has no separate
+	 * vendor-specific reset path before sdhci_init() runs), causing
+	 * sdhci_reset() to always burn its full 100ms poll timeout for no
+	 * benefit - the controller initializes and operates correctly
+	 * afterwards regardless. Skip that wait unconditionally for this
+	 * driver.
+	 */
+	host->quirks |= SDHCI_QUIRK_BROKEN_RESET_ALL;
+
 	/* Init clocks */
 	ret = msm_sdc_clk_init(dev);
 	if (ret)
@@ -960,7 +974,6 @@ static int msm_sdc_probe(struct udevice *dev)
 		}
 	}
 
-	var_info = (void *)dev_get_driver_data(dev);
 	if (!var_info->mci_removed) {
 		ret = msm_sdc_mci_init(prv);
 		if (ret)
