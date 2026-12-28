@@ -5,6 +5,8 @@
  */
 #include "libfdt_env.h"
 
+#include <limits.h>
+
 #include <fdt.h>
 #include <libfdt.h>
 
@@ -292,6 +294,294 @@ int fdt_setprop_namelen(void *fdt, int nodeoffset, const char *name,
 	if (len)
 		memcpy(prop_data, val, len);
 	return 0;
+}
+
+int fdt_add_properties(void *fdt, int nodeoffset,
+		       const struct fdt_property_update *updates, int count)
+{
+	struct fdt_property *prop;
+	char *strtab;
+	size_t struct_size = 0;
+	size_t available, property_size;
+	int nextoffset, err, i, j;
+
+	FDT_RW_PROBE(fdt);
+
+	if (!updates || count < 0)
+		return -FDT_ERR_BADVALUE;
+	if (!count)
+		return 0;
+
+	nextoffset = fdt_check_node_offset_(fdt, nodeoffset);
+	if (nextoffset < 0)
+		return nextoffset;
+	if (fdt_data_size_(fdt) > fdt_totalsize(fdt))
+		return -FDT_ERR_BADLAYOUT;
+	available = fdt_totalsize(fdt) - fdt_data_size_(fdt);
+
+	strtab = (char *)fdt + fdt_off_dt_strings(fdt);
+	for (i = 0; i < count; i++) {
+		const struct fdt_property *existing;
+		size_t name_len_size;
+		int name_len;
+
+		if (!updates[i].name || updates[i].len < 0 ||
+		    (updates[i].len && !updates[i].data))
+			return -FDT_ERR_BADVALUE;
+
+		name_len_size = strlen(updates[i].name);
+		if (name_len_size > INT_MAX ||
+		    updates[i].len > INT_MAX - (int)FDT_TAGSIZE)
+			return -FDT_ERR_BADVALUE;
+		name_len = name_len_size;
+		if (!name_len)
+			return -FDT_ERR_BADVALUE;
+
+		for (j = 0; j < i; j++) {
+			if (!strcmp(updates[i].name, updates[j].name))
+				return -FDT_ERR_BADVALUE;
+		}
+
+		existing = fdt_get_property_namelen_w(fdt, nodeoffset,
+						      updates[i].name, name_len,
+						      &err);
+		if (existing)
+			return -FDT_ERR_EXISTS;
+		if (err != -FDT_ERR_NOTFOUND)
+			return err;
+
+		if (!fdt_find_string_len_(strtab, fdt_size_dt_strings(fdt),
+					  updates[i].name, name_len)) {
+			property_size = name_len + 1;
+			if (property_size > available)
+				return -FDT_ERR_NOSPACE;
+			available -= property_size;
+		}
+
+		if ((size_t)updates[i].len > fdt_totalsize(fdt))
+			return -FDT_ERR_BADVALUE;
+		property_size = sizeof(*prop) + FDT_TAGALIGN(updates[i].len);
+		if (property_size > available)
+			return -FDT_ERR_NOSPACE;
+		struct_size += property_size;
+		available -= property_size;
+	}
+	if (struct_size > INT_MAX)
+		return -FDT_ERR_NOSPACE;
+
+	for (i = 0; i < count; i++) {
+		int name_len = strlen(updates[i].name);
+		int allocated;
+
+		err = fdt_find_add_string_(fdt, updates[i].name, name_len,
+					   &allocated);
+		if (err < 0)
+			return err;
+	}
+
+	err = fdt_splice_struct_(fdt, fdt_offset_ptr_w_(fdt, nextoffset), 0,
+				 struct_size);
+	if (err)
+		return err;
+
+	prop = fdt_offset_ptr_w_(fdt, nextoffset);
+	for (i = 0; i < count; i++) {
+		const char *name;
+		int name_len = strlen(updates[i].name);
+
+		name = fdt_find_string_len_((char *)fdt + fdt_off_dt_strings(fdt),
+					    fdt_size_dt_strings(fdt),
+					    updates[i].name, name_len);
+		prop->tag = cpu_to_fdt32(FDT_PROP);
+		prop->nameoff = cpu_to_fdt32(name -
+					     ((char *)fdt + fdt_off_dt_strings(fdt)));
+		prop->len = cpu_to_fdt32(updates[i].len);
+		memset(prop->data, 0, FDT_TAGALIGN(updates[i].len));
+		if (updates[i].len)
+			memcpy(prop->data, updates[i].data, updates[i].len);
+		prop = (struct fdt_property *)((char *)prop + sizeof(*prop) +
+					       FDT_TAGALIGN(updates[i].len));
+	}
+
+	return 0;
+}
+
+int fdt_add_subnode_with_properties(void *fdt, int parentoffset,
+				    const char *name,
+				    const struct fdt_subnode_update *children,
+				    int child_count)
+{
+	struct fdt_node_header *parent, *child;
+	struct fdt_property *prop;
+	char *strtab;
+	size_t struct_size, strings_size = 0, available, name_len;
+	unsigned int old_strings_size;
+	int insert_offset, nextoffset, err, i, j, k;
+	uint32_t tag;
+
+	FDT_RW_PROBE(fdt);
+
+	if (!name || !*name || child_count < 0 ||
+	    (child_count && !children))
+		return -FDT_ERR_BADVALUE;
+	if (fdt_data_size_(fdt) > fdt_totalsize(fdt))
+		return -FDT_ERR_BADLAYOUT;
+
+	name_len = strlen(name);
+	if (name_len > INT_MAX - FDT_TAGSIZE)
+		return -FDT_ERR_BADVALUE;
+	err = fdt_subnode_offset_namelen(fdt, parentoffset, name, name_len);
+	if (err >= 0)
+		return -FDT_ERR_EXISTS;
+	if (err != -FDT_ERR_NOTFOUND)
+		return err;
+
+	parent = fdt_offset_ptr_w_(fdt, parentoffset);
+	if (!parent || fdt_check_node_offset_(fdt, parentoffset) < 0)
+		return -FDT_ERR_BADOFFSET;
+	tag = fdt_next_tag(fdt, parentoffset, &nextoffset);
+	if (tag != FDT_BEGIN_NODE)
+		return -FDT_ERR_INTERNAL;
+	do {
+		insert_offset = nextoffset;
+		tag = fdt_next_tag(fdt, insert_offset, &nextoffset);
+	} while (tag == FDT_PROP || tag == FDT_NOP);
+
+	struct_size = sizeof(*parent) + FDT_TAGALIGN(name_len + 1) + FDT_TAGSIZE;
+	strtab = (char *)fdt + fdt_off_dt_strings(fdt);
+	for (i = 0; i < child_count; i++) {
+		const struct fdt_subnode_update *update = &children[i];
+		size_t child_name_len, element_size;
+
+		if (!update->name || !*update->name || update->property_count < 0 ||
+		    (update->property_count && !update->properties))
+			return -FDT_ERR_BADVALUE;
+		child_name_len = strlen(update->name);
+		if (child_name_len > INT_MAX - FDT_TAGSIZE)
+			return -FDT_ERR_BADVALUE;
+		for (j = 0; j < i; j++)
+			if (!strcmp(update->name, children[j].name))
+				return -FDT_ERR_EXISTS;
+
+		element_size = sizeof(*child) +
+			FDT_TAGALIGN(child_name_len + 1) + FDT_TAGSIZE;
+		if (element_size > INT_MAX - struct_size)
+			return -FDT_ERR_NOSPACE;
+		struct_size += element_size;
+
+		for (j = 0; j < update->property_count; j++) {
+			const struct fdt_property_update *property =
+				&update->properties[j];
+			size_t property_name_len;
+			int seen = 0;
+
+			if (!property->name || property->len < 0 ||
+			    (property->len && !property->data))
+				return -FDT_ERR_BADVALUE;
+			property_name_len = strlen(property->name);
+			if (!property_name_len || property_name_len > INT_MAX ||
+			    property->len > INT_MAX - FDT_TAGSIZE)
+				return -FDT_ERR_BADVALUE;
+			for (k = 0; k < j; k++)
+				if (!strcmp(property->name,
+					    update->properties[k].name))
+					return -FDT_ERR_BADVALUE;
+
+			if (!fdt_find_string_len_(strtab,
+						  fdt_size_dt_strings(fdt),
+						  property->name,
+						  property_name_len)) {
+				for (k = 0; k <= i && !seen; k++) {
+					int limit = k == i ? j : children[k].property_count;
+					int m;
+
+					for (m = 0; m < limit; m++)
+						if (!strcmp(property->name,
+							    children[k].properties[m].name)) {
+							seen = 1;
+							break;
+						}
+				}
+				if (!seen)
+					strings_size += property_name_len + 1;
+			}
+
+			element_size = sizeof(*prop) + FDT_TAGALIGN(property->len);
+			if (element_size > INT_MAX - struct_size)
+				return -FDT_ERR_NOSPACE;
+			struct_size += element_size;
+		}
+	}
+	if (struct_size > INT_MAX)
+		return -FDT_ERR_NOSPACE;
+	available = fdt_totalsize(fdt) - fdt_data_size_(fdt);
+	if (strings_size > available || struct_size > available - strings_size)
+		return -FDT_ERR_NOSPACE;
+
+	old_strings_size = fdt_size_dt_strings(fdt);
+	for (i = 0; i < child_count; i++) {
+		for (j = 0; j < children[i].property_count; j++) {
+			int allocated;
+
+			err = fdt_find_add_string_(fdt,
+						   children[i].properties[j].name,
+						   strlen(children[i].properties[j].name),
+						   &allocated);
+			if (err < 0) {
+				fdt_set_size_dt_strings(fdt, old_strings_size);
+				return err;
+			}
+		}
+	}
+
+	err = fdt_splice_struct_(fdt, fdt_offset_ptr_w_(fdt, insert_offset),
+				 0, struct_size);
+	if (err) {
+		fdt_set_size_dt_strings(fdt, old_strings_size);
+		return err;
+	}
+
+	parent = fdt_offset_ptr_w_(fdt, insert_offset);
+	parent->tag = cpu_to_fdt32(FDT_BEGIN_NODE);
+	memset(parent->name, 0, FDT_TAGALIGN(name_len + 1));
+	memcpy(parent->name, name, name_len);
+	child = (struct fdt_node_header *)((char *)parent + sizeof(*parent) +
+					 FDT_TAGALIGN(name_len + 1));
+	for (i = 0; i < child_count; i++) {
+		const struct fdt_subnode_update *update = &children[i];
+		size_t child_name_len = strlen(update->name);
+
+		child->tag = cpu_to_fdt32(FDT_BEGIN_NODE);
+		memset(child->name, 0, FDT_TAGALIGN(child_name_len + 1));
+		memcpy(child->name, update->name, child_name_len);
+		prop = (struct fdt_property *)((char *)child + sizeof(*child) +
+					      FDT_TAGALIGN(child_name_len + 1));
+		for (j = 0; j < update->property_count; j++) {
+			const struct fdt_property_update *property =
+				&update->properties[j];
+			size_t property_name_len = strlen(property->name);
+			const char *property_name;
+
+			property_name = fdt_find_string_len_(
+				(char *)fdt + fdt_off_dt_strings(fdt),
+				fdt_size_dt_strings(fdt), property->name,
+				property_name_len);
+			prop->tag = cpu_to_fdt32(FDT_PROP);
+			prop->nameoff = cpu_to_fdt32(property_name -
+				((char *)fdt + fdt_off_dt_strings(fdt)));
+			prop->len = cpu_to_fdt32(property->len);
+			memset(prop->data, 0, FDT_TAGALIGN(property->len));
+			if (property->len)
+				memcpy(prop->data, property->data, property->len);
+			prop = (struct fdt_property *)((char *)prop + sizeof(*prop) +
+						       FDT_TAGALIGN(property->len));
+		}
+		*(fdt32_t *)prop = cpu_to_fdt32(FDT_END_NODE);
+		child = (struct fdt_node_header *)((char *)prop + FDT_TAGSIZE);
+	}
+	*(fdt32_t *)child = cpu_to_fdt32(FDT_END_NODE);
+
+	return insert_offset;
 }
 
 int fdt_appendprop(void *fdt, int nodeoffset, const char *name,

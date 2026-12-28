@@ -176,6 +176,7 @@ static inline void fdt_fixup_crypto_node(void *blob, int sec_rev) {}
  * fdt_record_loadable() - record info about a loadable in /fit-images
  *
  * @blob: FDT blob to update
+ * @fit_images_node: cached offset of /fit-images, or -1 if unknown
  * @index: index of this loadable
  * @name: name of the loadable
  * @load_addr: address the loadable was loaded to
@@ -190,9 +191,24 @@ static inline void fdt_fixup_crypto_node(void *blob, int sec_rev) {}
  *
  * Return: 0 if ok, or -1 or -FDT_ERR_... on error
  */
-int fdt_record_loadable(void *blob, u32 index, const char *name,
-			uintptr_t load_addr, u32 size, uintptr_t entry_point,
-			const char *type, const char *os, const char *arch);
+int fdt_record_loadable(void *blob, int *fit_images_node, u32 index,
+		const char *name, uintptr_t load_addr, u32 size,
+		uintptr_t entry_point, const char *type, const char *os,
+		const char *arch);
+
+struct fdt_loadable_info {
+	u32 index;
+	const char *name;
+	uintptr_t load_addr;
+	u32 size;
+	uintptr_t entry_point;
+	const char *type;
+	const char *os;
+	const char *arch;
+};
+
+int fdt_record_loadables(void *blob,
+			 const struct fdt_loadable_info *loadables, int count);
 
 #ifdef CONFIG_PCI
 #include <pci.h>
