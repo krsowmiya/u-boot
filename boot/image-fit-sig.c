@@ -20,6 +20,16 @@ DECLARE_GLOBAL_DATA_PTR;
 #define IMAGE_MAX_HASHED_NODES		100
 #define FIT_MAX_HASH_PATH_BUF		4096
 
+#ifndef USE_HOSTCC
+#define fit_spl_trace(fmt, ...) \
+	do { \
+		if (IS_ENABLED(CONFIG_XPL_BUILD)) \
+			printf("FIT-SPL: " fmt, ##__VA_ARGS__); \
+	} while (0)
+#else
+#define fit_spl_trace(...) do { } while (0)
+#endif
+
 /**
  * fit_region_make_list() - Make a list of image regions
  *
@@ -54,8 +64,10 @@ struct image_region *fit_region_make_list(const void *fit,
 	if (!region)
 		return NULL;
 	for (i = 0; i < count; i++) {
-		debug("%10x %10x\n", fdt_regions[i].offset,
-		      fdt_regions[i].size);
+		// debug("%10x %10x\n", fdt_regions[i].offset,
+		//       fdt_regions[i].size);
+		// fit_spl_trace("signature region[%d]: FIT offset=0x%x size=0x%x\n",
+		// 	      i, fdt_regions[i].offset, fdt_regions[i].size);
 		region[i].data = fit + fdt_regions[i].offset;
 		region[i].size = fdt_regions[i].size;
 	}
@@ -72,6 +84,9 @@ static int fit_image_setup_verify(struct image_sign_info *info,
 	const char *padding_name;
 
 	if (fdt_totalsize(fit) > CONFIG_VAL(FIT_SIGNATURE_MAX_SIZE)) {
+		fit_spl_trace("reject signature node '%s': FIT size %u exceeds max %u\n",
+			      fit_get_name(fit, noffset, NULL), fdt_totalsize(fit),
+			      CONFIG_VAL(FIT_SIGNATURE_MAX_SIZE));
 		*err_msgp = "Total size too large";
 		return 1;
 	}
@@ -94,6 +109,10 @@ static int fit_image_setup_verify(struct image_sign_info *info,
 	info->padding = image_get_padding_algo(padding_name);
 	info->fdt_blob = key_blob;
 	info->required_keynode = required_keynode;
+	fit_spl_trace("signature node '%s': algo='%s' key-hint='%s' padding='%s' key-DTB=%p\n",
+		      fit_get_name(fit, noffset, NULL), algo_name,
+		      info->keyname ? info->keyname : "<none>", padding_name,
+		      key_blob);
 	printf("%s:%s", algo_name, info->keyname);
 
 	if (!info->checksum || !info->crypto) {
@@ -126,11 +145,18 @@ int fit_image_check_sig(const void *fit, int noffset, const void *data,
 
 	region.data = data;
 	region.size = size;
+	fit_spl_trace("verify signature '%s' over data=%p size=0x%lx value-size=%d\n",
+		      fit_get_name(fit, noffset, NULL), data,
+		      (unsigned long)size, fit_value_len);
 
 	if (info.crypto->verify(&info, &region, 1, fit_value, fit_value_len)) {
+		fit_spl_trace("signature '%s': FAIL\n",
+			      fit_get_name(fit, noffset, NULL));
 		*err_msgp = "Verification failed";
 		return -1;
 	}
+	fit_spl_trace("signature '%s': PASS\n",
+		      fit_get_name(fit, noffset, NULL));
 
 	return 0;
 }
@@ -199,8 +225,13 @@ int fit_image_verify_required_sigs(const void *fit, int image_noffset,
 
 	/* Work out what we need to verify */
 	*no_sigsp = 1;
+	fit_spl_trace("image '%s': required image signatures use control DTB %p\n",
+		      fit_get_name(fit, image_noffset, NULL), key_blob);
 	key_node = fdt_subnode_offset(key_blob, 0, FIT_SIG_NODENAME);
 	if (key_node < 0) {
+		fit_spl_trace("no /signature public-key node in control DTB %p (%s)\n",
+			      key_blob,
+			      fdt_strerror(key_node));
 		debug("%s: No signature node found: %s\n", __func__,
 		      fdt_strerror(key_node));
 		return 0;
@@ -212,6 +243,9 @@ int fit_image_verify_required_sigs(const void *fit, int image_noffset,
 
 		required = fdt_getprop(key_blob, noffset, FIT_KEY_REQUIRED,
 				       NULL);
+		fit_spl_trace("control-DTB key '%s': required='%s'\n",
+			      fit_get_name(key_blob, noffset, NULL),
+			      required ? required : "<unset>");
 		if (!required || strcmp(required, "image"))
 			continue;
 		ret = fit_image_verify_sig(fit, image_noffset, data, size,
@@ -370,6 +404,7 @@ int fit_config_get_signed_nodes(const void *fit, int conf_noffset,
 	int ret, len;
 
 	conf_name = fit_get_name(fit, conf_noffset, NULL);
+	fit_spl_trace("collect signed nodes for config '%s'\n", conf_name);
 
 	/* Always include the root node and the configuration node */
 	if (max_nodes < 2)
@@ -497,6 +532,7 @@ static int fit_config_check_sig(const void *fit, int noffset, int conf_noffset,
 	}
 
 	/* Build the node list from the config, ignoring hashed-nodes */
+	fit_spl_trace("config signature excludes payload data and ext-data fields\n");
 	count = fit_config_get_signed_nodes(fit, conf_noffset,
 					    node_inc, IMAGE_MAX_HASHED_NODES,
 					    hash_buf, sizeof(hash_buf));
@@ -506,8 +542,12 @@ static int fit_config_check_sig(const void *fit, int noffset, int conf_noffset,
 	}
 
 	debug("Hash nodes (%d):\n", count);
-	for (int i = 0; i < count; ++i)
-		debug("   '%s'\n", node_inc[i]);
+	fit_spl_trace("config '%s' signature covers %d selected FDT nodes:\n",
+		      fit_get_name(fit, conf_noffset, NULL), count);
+	// for (int i = 0; i < count; ++i) {
+	// 	debug("   '%s'\n", node_inc[i]);
+	// 	fit_spl_trace("  %s\n", node_inc[i]);
+	// }
 
 	/*
 	 * Each node can generate one region for each sub-node. Allow for
@@ -556,8 +596,12 @@ static int fit_config_check_sig(const void *fit, int noffset, int conf_noffset,
 		 */
 		fdt_regions[count].offset = fdt_off_dt_strings(fit);
 		fdt_regions[count].size = size;
+		fit_spl_trace("signature also covers %u bytes of FDT strings\n", size);
 		count++;
 	}
+	fit_spl_trace("verify config signature '%s' for '%s' using %d regions\n",
+		      fit_get_name(fit, noffset, NULL),
+		      fit_get_name(fit, conf_noffset, NULL), count);
 
 	/* Allocate the region list on the stack */
 	struct image_region region[count];
@@ -613,6 +657,8 @@ static int fit_config_verify_key(const void *fit, int conf_noffset,
 
 		if (!strncmp(name, FIT_SIG_NODENAME,
 			     strlen(FIT_SIG_NODENAME))) {
+			fit_spl_trace("try config signature '%s' with key '%s'\n",
+				      name, fit_get_name(key_blob, key_offset, NULL));
 			ret = fit_config_check_sig(fit, noffset, conf_noffset,
 						   key_blob, key_offset,
 						   &err_msg);
@@ -677,10 +723,17 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 		log_err("Configuration node '%s' contains '@'\n", name);
 		return -EPERM;
 	}
+	fit_spl_trace("verify selected config '%s' with control DTB %p\n",
+		      name, key_blob);
 
 	/* Work out what we need to verify */
 	key_node = fdt_subnode_offset(key_blob, 0, FIT_SIG_NODENAME);
 	if (key_node < 0) {
+		fit_spl_trace("no /signature node in control DTB %p; config signatures %s\n",
+			      key_blob,
+			      CONFIG_IS_ENABLED(FIT_REQUIRE_CONFIG_SIGS) ?
+			      "required (verification fails)" :
+			      "not required (verification is skipped)");
 		debug("%s: No signature node found: %s\n", __func__,
 		      fdt_strerror(key_node));
 		if (CONFIG_IS_ENABLED(FIT_REQUIRE_CONFIG_SIGS))
@@ -695,6 +748,8 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 
 	debug("%s: required-mode policy set to '%s'\n", __func__,
 	      reqd_policy_all ? "all" : "any");
+	fit_spl_trace("control-DTB /signature policy: required-mode='%s'\n",
+		      reqd_policy_all ? "all" : "any");
 
 	/*
 	 * The algorithm here is a little convoluted due to how we want it to
@@ -709,6 +764,9 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 
 		required = fdt_getprop(key_blob, noffset, FIT_KEY_REQUIRED,
 				       NULL);
+		fit_spl_trace("control-DTB key '%s': required='%s'\n",
+			      fit_get_name(key_blob, noffset, NULL),
+			      required ? required : "<unset>");
 		if (!required || strcmp(required, "conf"))
 			continue;
 
@@ -738,6 +796,8 @@ static int fit_config_verify_required_keys(const void *fit, int conf_noffset,
 			return -EPERM;
 		}
 	}
+	fit_spl_trace("config '%s': required keys=%d verified=%d\n", name,
+		      reqd_sigs, verified);
 
 	return 0;
 }
@@ -750,6 +810,9 @@ int fit_config_verify_with_key_blob(const void *fit, int conf_noffset,
 
 int fit_config_verify(const void *fit, int conf_noffset)
 {
+	fit_spl_trace("%s: FIT=%p config='%s' key-source=gd_fdt_blob=%p\n",
+		      __func__,
+		      fit, fit_get_name(fit, conf_noffset, NULL), gd_fdt_blob());
 	return fit_config_verify_with_key_blob(fit, conf_noffset,
 					       gd_fdt_blob());
 }

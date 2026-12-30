@@ -49,6 +49,31 @@ DECLARE_GLOBAL_DATA_PTR;
 #include <upl.h>
 #include <u-boot/crc.h>
 
+#ifndef USE_HOSTCC
+#define fit_spl_trace(fmt, ...) \
+	do { \
+		if (IS_ENABLED(CONFIG_XPL_BUILD)) \
+			printf("FIT-SPL: " fmt, ##__VA_ARGS__); \
+	} while (0)
+
+static void fit_spl_trace_digest(const char *label, const uint8_t *digest,
+				 int digest_len)
+{
+	int i;
+
+	if (!IS_ENABLED(CONFIG_XPL_BUILD))
+		return;
+
+	printf("FIT-SPL: %s", label);
+	for (i = 0; i < digest_len; i++)
+		printf("%02x", digest[i]);
+	printf("\n");
+}
+#else
+#define fit_spl_trace(...) do { } while (0)
+#define fit_spl_trace_digest(...) do { } while (0)
+#endif
+
 /*****************************************************************************/
 /* New uImage format routines */
 /*****************************************************************************/
@@ -1420,11 +1445,16 @@ static int fit_image_check_hash(const void *fit, int noffset, const void *data,
 		return -1;
 	}
 	printf("%s", algo);
+	fit_spl_trace("hash node '%s': algo='%s' data=%p size=0x%lx\n",
+		      fit_get_name(fit, noffset, NULL), algo, data,
+		      (unsigned long)size);
 
 	if (!tools_build()) {
 		fit_image_hash_get_ignore(fit, noffset, &ignore);
 		if (ignore) {
 			printf("-skipped ");
+			fit_spl_trace("hash node '%s' skipped by ignore property\n",
+				      fit_get_name(fit, noffset, NULL));
 			return 0;
 		}
 	}
@@ -1439,14 +1469,23 @@ static int fit_image_check_hash(const void *fit, int noffset, const void *data,
 		*err_msgp = "Unsupported hash algorithm";
 		return -1;
 	}
+	fit_spl_trace_digest("calculated digest: ", value, value_len);
+	fit_spl_trace_digest("FIT digest:       ", fit_value, fit_value_len);
 
 	if (value_len != fit_value_len) {
+		fit_spl_trace("hash node '%s': FAIL (digest length %d != %d)\n",
+			      fit_get_name(fit, noffset, NULL), value_len,
+			      fit_value_len);
 		*err_msgp = "Bad hash value len";
 		return -1;
 	} else if (memcmp(value, fit_value, value_len) != 0) {
+		fit_spl_trace("hash node '%s': FAIL (digest mismatch)\n",
+			      fit_get_name(fit, noffset, NULL));
 		*err_msgp = "Bad hash value";
 		return -1;
 	}
+	fit_spl_trace("hash node '%s': PASS\n",
+		      fit_get_name(fit, noffset, NULL));
 
 	return 0;
 }
@@ -1459,6 +1498,10 @@ int fit_image_verify_with_data(const void *fit, int image_noffset,
 	char		*err_msg = "";
 	int verify_all = 1;
 	int ret;
+	const char *image_name = fit_get_name(fit, image_noffset, NULL);
+
+	// fit_spl_trace("verify loaded image '%s': data=%p size=0x%lx key-DTB=%p\n",
+	// 	      image_name, data, (unsigned long)size, key_blob);
 
 	/* Verify all required signatures */
 	if (FIT_IMAGE_ENABLE_VERIFY &&
@@ -1467,6 +1510,9 @@ int fit_image_verify_with_data(const void *fit, int image_noffset,
 		err_msg = "Unable to verify required signature";
 		goto error;
 	}
+	fit_spl_trace("image '%s': required-signature policy passed; "
+		      "optional image signatures %s\n",
+		      image_name, verify_all ? "enabled" : "not needed");
 
 	/* Process all hash subnodes of the component image node */
 	fdt_for_each_subnode(noffset, fit, image_noffset) {
@@ -1479,6 +1525,8 @@ int fit_image_verify_with_data(const void *fit, int image_noffset,
 		 */
 		if (!strncmp(name, FIT_HASH_NODENAME,
 			     strlen(FIT_HASH_NODENAME))) {
+			fit_spl_trace("checking image '%s' child node '%s'\n",
+				      image_name, name);
 			if (fit_image_check_hash(fit, noffset, data, size,
 						 &err_msg))
 				goto error;
@@ -1488,6 +1536,8 @@ int fit_image_verify_with_data(const void *fit, int image_noffset,
 					strlen(FIT_SIG_NODENAME))) {
 			ret = fit_image_check_sig(fit, noffset, data, size,
 						  gd_fdt_blob(), -1, &err_msg);
+			fit_spl_trace("optional image signature '%s': %s\n", name,
+				      ret ? "FAIL (not policy-fatal)" : "PASS");
 
 			/*
 			 * Show an indication on failure, but do not return

@@ -22,6 +22,41 @@
 #include <u-boot/rsa-mod-exp.h>
 #include <u-boot/rsa.h>
 
+#ifndef USE_HOSTCC
+#define rsa_spl_trace(fmt, ...) \
+	do { \
+		if (IS_ENABLED(CONFIG_XPL_BUILD)) \
+			printf("FIT-SPL: " fmt, ##__VA_ARGS__); \
+	} while (0)
+
+static void rsa_spl_dump_bytes(const char *label, const uint8_t *data,
+			       uint32_t len)
+{
+	static const char hex[] = "0123456789abcdef";
+	char line[33];
+	uint32_t i, j, chunk;
+
+	if (!IS_ENABLED(CONFIG_XPL_BUILD))
+		return;
+
+	printf("FIT-SPL: %s (%u bytes):\n", label, len);
+	for (i = 0; i < len; i += 16) {
+		chunk = len - i;
+		if (chunk > 16)
+			chunk = 16;
+		for (j = 0; j < chunk; j++) {
+			line[j * 2] = hex[data[i + j] >> 4];
+			line[j * 2 + 1] = hex[data[i + j] & 0xf];
+		}
+		line[chunk * 2] = '\0';
+		printf("FIT-SPL:   %04x:%s\n", i, line);
+	}
+}
+#else
+#define rsa_spl_trace(...) do { } while (0)
+#define rsa_spl_dump_bytes(...) do { } while (0)
+#endif
+
 /* Default public exponent for backward compatibility */
 #define RSA_DEFAULT_PUBEXP	65537
 
@@ -337,7 +372,26 @@ static int rsa_verify_key(struct image_sign_info *info,
 	if (!prop || !sig || !hash || !checksum || !padding)
 		return -EIO;
 
+	rsa_spl_trace("RSA input: algo=%s signature-len=%u hash-len=%u key-bits=%d n0-inverse=0x%08x\n",
+		      checksum->name, sig_len, checksum->checksum_len,
+		      prop->num_bits, prop->n0inv);
+	rsa_spl_dump_bytes("FIT signature value", sig, sig_len);
+	if (prop->modulus)
+		rsa_spl_dump_bytes("RSA public modulus (n)", prop->modulus,
+				   key_len);
+	if (prop->public_exponent)
+		rsa_spl_dump_bytes("RSA public exponent (e)",
+				   prop->public_exponent, prop->exp_len);
+	else
+		rsa_spl_trace("RSA public exponent (e): default 65537\n");
+	if (prop->rr)
+		rsa_spl_dump_bytes("RSA Montgomery R-squared", prop->rr,
+				   key_len);
+	rsa_spl_dump_bytes("computed FIT digest", hash,
+			   checksum->checksum_len);
 	if (sig_len != (prop->num_bits / 8)) {
+		rsa_spl_trace("RSA signature length mismatch: got %u expected %d\n",
+			      sig_len, prop->num_bits / 8);
 		debug("Signature is of incorrect length %d\n", sig_len);
 		return -EINVAL;
 	}
@@ -366,15 +420,19 @@ static int rsa_verify_key(struct image_sign_info *info,
 	ret = rsa_mod_exp_sw(sig, sig_len, prop, buf);
 #endif
 	if (ret) {
+		rsa_spl_trace("RSA modular exponentiation failed: %d\n", ret);
 		debug("Error in Modular exponentation\n");
 		return ret;
 	}
+	rsa_spl_dump_bytes("RSA recovered encoded message", buf, sig_len);
 
 	ret = padding->verify(info, buf, key_len, hash, hash_len);
 	if (ret) {
+		rsa_spl_trace("RSA padding/digest comparison failed: %d\n", ret);
 		debug("In RSAVerify(): padding check failed!\n");
 		return ret;
 	}
+	rsa_spl_trace("RSA padding and digest comparison passed\n");
 
 	return 0;
 }
@@ -447,6 +505,8 @@ static int rsa_verify_with_keynode(struct image_sign_info *info,
 		debug("%s: Skipping invalid node\n", __func__);
 		return -EBADF;
 	}
+	rsa_spl_trace("RSA public-key candidate '/signature/%s' in control FDT %p\n",
+		      fdt_get_name(blob, node, NULL), blob);
 
 	algo = fdt_getprop(blob, node, FIT_ALGO_PROP, NULL);
 	if (!algo) {
@@ -481,6 +541,8 @@ static int rsa_verify_with_keynode(struct image_sign_info *info,
 
 	ret = rsa_verify_key(info, &prop, sig, sig_len, hash,
 			     info->crypto->key_len);
+	rsa_spl_trace("RSA public-key node '/signature/%s': %s\n",
+		      fdt_get_name(blob, node, NULL), ret ? "FAIL" : "PASS");
 
 	return ret;
 }
@@ -518,14 +580,14 @@ int rsa_verify_hash(struct image_sign_info *info,
 		int sig_node, node;
 		char name[100];
 
-		sig_node = fdt_subnode_offset(blob, 0, FIT_SIG_NODENAME);
-		if (sig_node < 0) {
-			debug("%s: No signature node found\n", __func__);
-			return -ENOENT;
-		}
+		// rsa_spl_trace("RSA verify: control FDT=%p key-hint='%s' required-key-node=%d\n",
+		// 	      blob, info->keyname ? info->keyname : "<none>",
+		// 	      info->required_keynode);
 
 		/* See if we must use a particular key */
 		if (info->required_keynode != -1) {
+			// rsa_spl_trace("RSA verify: using required key node '%s'\n",
+			// 	      fdt_get_name(blob, info->required_keynode, NULL));
 			ret = rsa_verify_with_keynode(info, hash, sig, sig_len,
 						      info->required_keynode);
 			if (ret)
@@ -534,9 +596,16 @@ int rsa_verify_hash(struct image_sign_info *info,
 			return ret;
 		}
 
+		sig_node = fdt_subnode_offset(blob, 0, FIT_SIG_NODENAME);
+		if (sig_node < 0) {
+			debug("%s: No signature node found\n", __func__);
+			return -ENOENT;
+		}
+
 		/* Look for a key that matches our hint */
 		snprintf(name, sizeof(name), "key-%s", info->keyname);
 		node = fdt_subnode_offset(blob, sig_node, name);
+		// rsa_spl_trace("RSA verify: trying hinted key node '%s'\n", name);
 		ret = rsa_verify_with_keynode(info, hash, sig, sig_len, node);
 		if (!ret)
 			return ret;
@@ -593,6 +662,8 @@ int rsa_verify(struct image_sign_info *info,
 		debug("%s: Error in checksum calculation\n", __func__);
 		return -EINVAL;
 	}
+	rsa_spl_trace("RSA digest input: algorithm=%s regions=%d\n",
+		      info->checksum->name, region_count);
 
 	return rsa_verify_hash(info, hash, sig, sig_len);
 }
